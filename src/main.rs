@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[derive(Parser, Debug)]
 struct Args {
-    id: Option<i32>,
+    id: Option<i64>,
     path: Option<PathBuf>,
 }
 #[derive(Deserialize)]
@@ -124,7 +124,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn get_user_input(path: &Path) -> Result<i32, Box<dyn Error>> {
+fn get_user_input(path: &Path) -> Result<i64, Box<dyn Error>> {
     print!("Song ID for {}: ", path.display());
     io::stdout().flush()?;
     let mut input = String::new();
@@ -139,7 +139,7 @@ fn validate_song(path: &Path, res: &ApiItem, album_artist: String) -> Result<(),
     }
 }
 
-fn get_song_metadata(id: i32) -> Result<(Vec<ApiItem>, String), Box<dyn Error>> {
+fn get_song_metadata(id: i64) -> Result<(Vec<ApiItem>, String), Box<dyn Error>> {
     let res: TrackResult = reqwest::blocking::get(format!(
         "https://itunes.apple.com/lookup?id={id}&entity=song"
     ))?
