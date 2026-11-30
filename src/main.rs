@@ -14,6 +14,10 @@ struct Args {
 struct TrackResult {
     results: Vec<ApiItem>,
 }
+#[derive(Deserialize)]
+struct ArtistResult {
+    results: Vec<Artist>,
+}
 #[derive(Debug, Deserialize)]
 struct Lyrics {
     lyrics: String,
@@ -22,8 +26,7 @@ struct Lyrics {
 #[serde(rename_all = "camelCase")]
 struct Track {
     artist_name: String,
-    collection_id: u64,
-    collection_artist_name: Option<String>,
+    artist_id: u64,
     collection_name: String,
     track_name: String,
     primary_genre_name: String,
@@ -36,6 +39,11 @@ struct Track {
     artwork_url_100: String,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Artist {
+    artist_name: String,
+}
+#[derive(Deserialize)]
 #[serde(
     tag = "wrapperType",
     rename_all = "camelCase",
@@ -43,7 +51,15 @@ struct Track {
 )]
 enum ApiItem {
     Track(Track),
-    Collection { artist_name: String },
+    Collection { artist_id: u64 },
+}
+impl ApiItem {
+    fn artist_id(&self) -> u64 {
+        match self {
+            Self::Track(track) => track.artist_id,
+            Self::Collection { artist_id } => *artist_id,
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -90,25 +106,15 @@ fn get_song_metadata(id: i64) -> Result<(Vec<ApiItem>, String), Box<dyn Error>> 
         "https://itunes.apple.com/lookup?id={id}&entity=song"
     ))?
     .json()?;
-    let album_artist = match res.results.first().ok_or("No matching song/album")? {
-        ApiItem::Collection { artist_name } => artist_name.clone(),
-        ApiItem::Track(track) => match &track.collection_artist_name {
-            Some(name) => name.clone(),
-            None => {
-                let album: TrackResult = reqwest::blocking::get(format!(
-                    "https://itunes.apple.com/lookup?id={}",
-                    track.collection_id
-                ))?
-                .error_for_status()?
-                .json()?;
-                match album.results.into_iter().next() {
-                    Some(ApiItem::Collection { artist_name }) => artist_name,
-                    _ => return Err("No matching album for track".into()),
-                }
-            }
-        },
-    };
-    Ok((res.results, album_artist))
+    if res.results.len() < 1 {
+        return Err("No matching song/album".into());
+    }
+    let artist_id = res.results[0].artist_id();
+    let artist: ArtistResult =
+        reqwest::blocking::get(format!("https://itunes.apple.com/lookup?id={artist_id}"))?
+            .json()?;
+    let artist_name = artist.results[0].artist_name.clone();
+    Ok((res.results, artist_name))
 }
 
 fn set_atributes(path: &Path, song: &Track, album_artist: String) -> Result<(), Box<dyn Error>> {
