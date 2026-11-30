@@ -2,23 +2,17 @@ use clap::Parser;
 use mp4ameta::{Img, Tag};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::env::current_dir;
 use std::error::Error;
 use std::ffi::OsStr;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[derive(Parser, Debug)]
 struct Args {
-    id: Option<i64>,
-    path: Option<PathBuf>,
+    id: i64,
+    path: PathBuf,
 }
 #[derive(Deserialize)]
 struct TrackResult {
     results: Vec<ApiItem>,
-}
-#[derive(Deserialize)]
-struct ArtistResult {
-    results: Vec<Artist>,
 }
 #[derive(Debug, Deserialize)]
 struct Lyrics {
@@ -28,7 +22,8 @@ struct Lyrics {
 #[serde(rename_all = "camelCase")]
 struct Track {
     artist_name: String,
-    artist_id: u64,
+    collection_id: u64,
+    collection_artist_name: Option<String>,
     collection_name: String,
     track_name: String,
     primary_genre_name: String,
@@ -41,11 +36,6 @@ struct Track {
     artwork_url_100: String,
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Artist {
-    artist_name: String,
-}
-#[derive(Deserialize)]
 #[serde(
     tag = "wrapperType",
     rename_all = "camelCase",
@@ -53,90 +43,46 @@ struct Artist {
 )]
 enum ApiItem {
     Track(Track),
-    Collection { artist_id: u64 },
-}
-impl ApiItem {
-    fn artist_id(&self) -> u64 {
-        match self {
-            Self::Track(track) => track.artist_id,
-            Self::Collection { artist_id } => *artist_id,
-        }
-    }
+    Collection { artist_name: String },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    let path = match args.path {
-        Some(path) => path,
-        None => current_dir()?,
-    };
-    if path.extension() == Some(OsStr::new("m4a")) {
-        let song_id = match args.id {
-            Some(song_id) => song_id,
-            None => get_user_input(&path)?,
-        };
-        let (res, artist) = get_song_metadata(song_id)?;
-        validate_song(&path, &res[0], artist)?
-    } else if path.is_dir() {
-        let lookup = match args.id {
-            Some(song_id) => {
-                let (res, artist) = get_song_metadata(song_id)?;
-                let track_lookup: HashMap<String, Track> = res
-                    .into_iter()
-                    .filter_map(|item| match item {
-                        ApiItem::Track(track) => Some((track.track_name.clone(), track)),
-                        ApiItem::Collection { .. } => None,
-                    })
-                    .collect();
-                Some((track_lookup, artist))
-            }
-            None => None,
-        };
+    let path = args.path;
+    let song_id = args.id;
+    let (res, artist) = get_song_metadata(song_id)?;
+    if path.extension() == Some(OsStr::new("m4a"))
+        && let Some(ApiItem::Track(track)) = res.first()
+    {
+        return set_atributes(&path, track, artist);
+    } else if path.is_dir()
+        && let Some(ApiItem::Collection { .. }) = res.first()
+    {
+        let track_lookup: HashMap<String, Track> = res
+            .into_iter()
+            .filter_map(|item| match item {
+                ApiItem::Track(track) => Some((track.track_name.clone(), track)),
+                ApiItem::Collection { .. } => None,
+            })
+            .collect();
         let path = path.display();
         for entry in glob::glob(&format!("{path}/*.m4a"))? {
             let path = entry?;
-            match &lookup {
-                Some(lookup) => {
-                    let tag = Tag::read_from_path(&path)?;
-                    let Some(song_name) = tag.title().or_else(|| path.file_stem()?.to_str()) else {
-                        println!("no title found in file {}", path.display());
-                        continue;
-                    };
-                    if let Some(song) = lookup.0.get(song_name) {
-                        set_atributes(&path, &song, lookup.1.clone())?;
-                    } else {
-                        println!("No song titled {} in album ", song_name);
-                        let song_id = get_user_input(&path)?;
-                        let (res, artist) = get_song_metadata(song_id)?;
-                        validate_song(&path, &res[0], artist)?
-                    };
-                }
-                None => {
-                    let song_id = get_user_input(&path)?;
-                    let (res, artist) = get_song_metadata(song_id)?;
-                    validate_song(&path, &res[0], artist)?
-                }
-            };
+            let tag = Tag::read_from_path(&path)?;
+            if let Some(song) = tag
+                .title()
+                .or_else(|| path.file_stem()?.to_str())
+                .and_then(|name| track_lookup.get(name))
+            {
+                set_atributes(&path, song, artist.clone())?;
+            } else {
+                println!("Song id {} not found in album ", song_id);
+            }
         }
     } else {
-        return Err("Not dir or m4a file".into());
+        return Err("Enter song id with .m4a file path, or directory with album ID".into());
     }
     Ok(())
-}
-
-fn get_user_input(path: &Path) -> Result<i64, Box<dyn Error>> {
-    print!("Song ID for {}: ", path.display());
-    io::stdout().flush()?;
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    Ok(input.trim().parse()?)
-}
-
-fn validate_song(path: &Path, res: &ApiItem, album_artist: String) -> Result<(), Box<dyn Error>> {
-    match res {
-        ApiItem::Track(track) => set_atributes(&path, &track, album_artist),
-        _ => Err("Provided id not a song".into()),
-    }
 }
 
 fn get_song_metadata(id: i64) -> Result<(Vec<ApiItem>, String), Box<dyn Error>> {
@@ -144,15 +90,25 @@ fn get_song_metadata(id: i64) -> Result<(Vec<ApiItem>, String), Box<dyn Error>> 
         "https://itunes.apple.com/lookup?id={id}&entity=song"
     ))?
     .json()?;
-    if res.results.len() < 1 {
-        return Err("No matching song/album".into());
-    }
-    let artist_id = res.results[0].artist_id();
-    let artist: ArtistResult =
-        reqwest::blocking::get(format!("https://itunes.apple.com/lookup?id={artist_id}"))?
-            .json()?;
-    let artist_name = artist.results[0].artist_name.clone();
-    Ok((res.results, artist_name))
+    let album_artist = match res.results.first().ok_or("No matching song/album")? {
+        ApiItem::Collection { artist_name } => artist_name.clone(),
+        ApiItem::Track(track) => match &track.collection_artist_name {
+            Some(name) => name.clone(),
+            None => {
+                let album: TrackResult = reqwest::blocking::get(format!(
+                    "https://itunes.apple.com/lookup?id={}",
+                    track.collection_id
+                ))?
+                .error_for_status()?
+                .json()?;
+                match album.results.into_iter().next() {
+                    Some(ApiItem::Collection { artist_name }) => artist_name,
+                    _ => return Err("No matching album for track".into()),
+                }
+            }
+        },
+    };
+    Ok((res.results, album_artist))
 }
 
 fn set_atributes(path: &Path, song: &Track, album_artist: String) -> Result<(), Box<dyn Error>> {
